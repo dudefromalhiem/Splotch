@@ -62,8 +62,8 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
-    import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, createUserWithEmailAndPassword, signInWithEmailAndPassword, RecaptchaVerifier, linkWithPhoneNumber } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
-    import { getFirestore, collection, addDoc, getDocs, doc, setDoc, deleteDoc, getDoc, updateDoc, increment, query, orderBy, where } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+    import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut, createUserWithEmailAndPassword, signInWithEmailAndPassword, RecaptchaVerifier } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
+    import { getFirestore, collection, addDoc, getDocs, doc, setDoc, deleteDoc, getDoc, updateDoc, increment, query, orderBy, where, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyCeq4FeU1LQKTyZAIJd7HL834rEUqQ0eTQ",
@@ -85,7 +85,6 @@
       window.fbCreateUserWithEmailAndPassword = createUserWithEmailAndPassword;
       window.fbSignInWithEmailAndPassword = signInWithEmailAndPassword;
       window.fbRecaptchaVerifier = RecaptchaVerifier;
-      window.fbLinkWithPhoneNumber = linkWithPhoneNumber;
       window.fbCollection = collection;
       window.fbAddDoc = addDoc;
       window.fbGetDocs = getDocs;
@@ -98,6 +97,7 @@
       window.fbQuery = query;
       window.fbOrderBy = orderBy;
       window.fbWhere = where;
+      window.fbOnSnapshot = onSnapshot;
       window.dispatchEvent(new Event('firebase-ready'));
     } catch (err) {
       console.error("Firebase Init Error:", err);
@@ -1591,14 +1591,11 @@
     }
 
     function CartSidebar({ cart, setCart, onClose, user, onAuthClick, setProducts, notify }) {
-      const ENABLE_OTP_VERIFICATION = true;
       const [loading, setLoading] = useState(false);
       const [step, setStep] = useState('cart');
       const [paymentMethod, setPaymentMethod] = useState("razorpay");
       const [shipping, setShipping] = useState({ name: "", phone: "", address: "", city: "", state: "", pincode: "" });
       const [selectedIds, setSelectedIds] = useState(cart.map(i => i.cartItemId));
-      const [otp, setOtp] = useState("");
-      const [confirmationResult, setConfirmationResult] = useState(null);
       const [promoInput, setPromoInput] = useState("");
       const [appliedPromo, setAppliedPromo] = useState(null);
       const [promoErr, setPromoErr] = useState("");
@@ -1613,11 +1610,16 @@
       }, [cart.length]);
 
       useEffect(() => {
-        if (step === 'shipping' && ENABLE_OTP_VERIFICATION) {
+        if (step === 'shipping') {
           if (window.recaptchaVerifier) { window.recaptchaVerifier.clear(); window.recaptchaVerifier = null; }
-          window.recaptchaVerifier = new window.fbRecaptchaVerifier(window.fbAuth, 'recaptcha-container', { 'size': 'invisible' });
+          const verifier = new window.fbRecaptchaVerifier(window.fbAuth, 'recaptcha-container', { 'size': 'normal' });
+          window.recaptchaVerifier = verifier;
+          verifier.render().catch(error => {
+            console.error("reCAPTCHA render failed:", error);
+            notify("Could not load the robot check: " + error.message, "error");
+          });
         }
-      }, [step]);
+      }, [step, notify]);
 
       const toggleSelect = (id) => setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
       const selectedCartItems = cart.filter(item => selectedIds.includes(item.cartItemId));
@@ -1649,7 +1651,7 @@
         setStep('shipping');
       };
 
-      const requestOTP = async () => {
+      const verifyCaptchaAndCheckout = async () => {
         const sanitizeInput = (str) => typeof str === 'string' ? str.replace(/[<>'"]/g, '').trim() : '';
         let sName = sanitizeInput(shipping.name);
         let sPhone = sanitizeInput(shipping.phone).replace(/\D/g, '');
@@ -1667,35 +1669,23 @@
         if (lastSubmit && (Date.now() - parseInt(lastSubmit) < 30000)) {
           notify("Please wait before trying again.", "info"); return;
         }
-        
-        setShipping({ name: sName, phone: sPhone, address: sAddress, city: sCity, state: sState, pincode: sPincode });
-        sessionStorage.setItem("lastSubmit_order", Date.now().toString());
-
-        if (!ENABLE_OTP_VERIFICATION) { processPayment(); return; }
+        const shippingDetails = { name: sName, phone: sPhone, address: sAddress, city: sCity, state: sState, pincode: sPincode };
+        setShipping(shippingDetails);
         setLoading(true);
         try {
-          const confResult = await window.fbLinkWithPhoneNumber(user, "+91" + sPhone, window.recaptchaVerifier);
-          setConfirmationResult(confResult);
-          setStep('otp');
-          notify("OTP sent to +91" + sPhone, "success");
+          if (!window.recaptchaVerifier) throw new Error("Robot check is not ready. Please try again.");
+          const captchaToken = await window.recaptchaVerifier.verify();
+          if (!captchaToken) throw new Error("Please complete the robot check.");
+          sessionStorage.setItem("lastSubmit_order", Date.now().toString());
+          await processPayment(shippingDetails);
         } catch (error) {
-          if (error.code === 'auth/credential-already-in-use') { notify("Phone number recognized. Proceeding to secure gateway...", "info"); processPayment(); }
-          else { notify("Phone verification skipped. Proceeding directly to secure gateway...", "info"); processPayment(); }
+          notify("Robot check failed: " + (error?.message || String(error)), "error");
+        } finally {
+          setLoading(false);
         }
-        setLoading(false);
       };
 
-      const verifyOTP = async () => {
-        if (otp.length < 6) { notify("Enter a valid 6-digit OTP", "error"); return; }
-        setLoading(true);
-        try {
-          await confirmationResult.confirm(otp);
-          notify("Phone verified! Proceeding to payment...", "success");
-          processPayment();
-        } catch (error) { notify("Invalid OTP. Please try again.", "error"); setLoading(false); }
-      };
-
-      const processPayment = async () => {
+      const processPayment = async (shippingDetails = shipping) => {
         setLoading(true);
         try {
           const saveOrder = async (paymentDetails) => {
@@ -1718,7 +1708,7 @@
               paymentMethod: paymentDetails.method,
               paymentStatus: paymentDetails.method === "cod" ? "Pending" : "Paid",
               userId: user.uid, userEmail: user.email ?? null,
-              userName: shipping.name, shipping, timestamp: new Date(),
+              userName: shippingDetails.name, shipping: shippingDetails, timestamp: new Date(),
               status: hasPreorderItems ? "Preorder — Awaiting Stock" : "Processing",
               orderType: hasPreorderItems ? "preorder" : "standard"
             });
@@ -1736,7 +1726,7 @@
             if (window.emailjs) {
               try {
                 await window.emailjs.send("service_wm633dr", "template_xtcij6q", {
-                  name: shipping.name, email: user.email,
+                  name: shippingDetails.name, email: user.email,
                   order_id: orderId, total,
                   items: selectedCartItems.map(i => `${i.name} (Size: ${i.selectedSize})`).join('\n')
                 });
@@ -1766,7 +1756,7 @@
                 onClose();
               } catch (dbErr) { notify("Paid but order save failed. Contact support.", "error"); }
             },
-            prefill: { email: user.email, contact: "+91" + shipping.phone, name: shipping.name },
+            prefill: { email: user.email, contact: "+91" + shippingDetails.phone, name: shippingDetails.name },
             theme: { color: "#111111" }
           };
           new window.Razorpay(options).open();
@@ -1781,10 +1771,9 @@
           <div onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(17,17,17,0.55)" }} />
           <div style={{ position: "absolute", top: 0, right: 0, bottom: 0, width: "100%", maxWidth: 400, background: "#fff", borderLeft: "3px solid #111", display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "1.2rem 1.8rem", borderBottom: "2px solid #111", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontFamily: "Playfair Display", fontWeight: 700, fontSize: 20 }}>{step === 'cart' ? `Cart (${cart.length})` : step === 'shipping' ? "Shipping Info" : "Verify Phone"}</span>
+              <span style={{ fontFamily: "Playfair Display", fontWeight: 700, fontSize: 20 }}>{step === 'cart' ? `Cart (${cart.length})` : "Shipping Info"}</span>
               <button onClick={onClose} style={{ background: "none", border: "1.5px solid #111", width: 34, height: 34, fontSize: 14, fontWeight: 700 }}>✕</button>
             </div>
-            <div id="recaptcha-container"></div>
             {step === 'cart' && (
               <React.Fragment>
                 <div style={{ flex: 1, overflow: "auto", padding: "0.8rem 1.8rem" }}>
@@ -1858,7 +1847,7 @@
                 <div style={{ flex: 1, overflow: "auto", padding: "1.5rem 1.8rem" }}>
                   <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.22em", textTransform: "uppercase", color: "rgba(0,0,0,0.5)", display: "block", marginBottom: 6 }}>Full Name *</label>
                   <input type="text" placeholder="John Doe" value={shipping.name} onChange={e => setShipping(s => ({ ...s, name: e.target.value }))} style={{ ...iSt, marginBottom: "1rem" }} />
-                  <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.22em", textTransform: "uppercase", color: "rgba(0,0,0,0.5)", display: "block", marginBottom: 6 }}>Phone Number *</label>
+                  <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.22em", textTransform: "uppercase", color: "rgba(0,0,0,0.5)", display: "block", marginBottom: 6 }}>Delivery Phone Number *</label>
                   <div style={{ display: "flex", marginBottom: "1.5rem" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "12px", background: "#eee", border: "2px solid rgba(0,0,0,0.14)", borderRight: "none", fontSize: 13, fontFamily: "Playfair Display", fontWeight: 600 }}>+91</div>
                     <input type="tel" placeholder="10-digit mobile" value={shipping.phone} onChange={e => setShipping(s => ({ ...s, phone: e.target.value.replace(/\D/g, '').slice(0, 10) }))} style={{ ...iSt, marginBottom: 0, flex: 1 }} />
@@ -1876,25 +1865,13 @@
                     <option value="razorpay">Pay Online (UPI, cards, net banking)</option>
                     <option value="cod">Cash on Delivery</option>
                   </select>
+                  <div id="recaptcha-container" style={{ marginBottom: "1rem" }}></div>
                 </div>
                 <div style={{ padding: "1.2rem 1.8rem", borderTop: "2px solid #111" }}>
-                  <button onClick={requestOTP} disabled={loading} style={{ width: "100%", background: "#111", color: "#fff", border: "3px solid #111", padding: "14px", fontSize: 11, fontWeight: 700, letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: 8 }}>
-                    {loading ? "Processing..." : paymentMethod === "cod" ? (ENABLE_OTP_VERIFICATION ? "Send OTP & Place COD Order" : "Place COD Order") : (ENABLE_OTP_VERIFICATION ? `Send OTP & Pay ₹${total}` : `Pay ₹${total} Now`)}
+                  <button onClick={verifyCaptchaAndCheckout} disabled={loading} style={{ width: "100%", background: "#111", color: "#fff", border: "3px solid #111", padding: "14px", fontSize: 11, fontWeight: 700, letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: 8 }}>
+                    {loading ? "Processing..." : paymentMethod === "cod" ? "Place COD Order" : `Continue to Pay ₹${total}`}
                   </button>
                   <button onClick={() => setStep('cart')} style={{ width: "100%", background: "transparent", color: "#111", border: "2px solid rgba(0,0,0,0.2)", padding: "10px", fontSize: 10, fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase" }}>← Back to Cart</button>
-                </div>
-              </div>
-            )}
-            {step === 'otp' && (
-              <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
-                <div style={{ flex: 1, padding: "1.5rem 1.8rem", textAlign: "center" }}>
-                  <p style={{ fontSize: 12, color: "rgba(0,0,0,0.6)", marginBottom: "1.5rem" }}>We sent a 6-digit OTP to +91 {shipping.phone}.</p>
-                  <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.22em", textTransform: "uppercase", color: "rgba(0,0,0,0.5)", display: "block", marginBottom: 6, textAlign: "left" }}>Enter OTP *</label>
-                  <input type="text" placeholder="123456" value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))} style={{ ...iSt, marginBottom: "1.5rem", textAlign: "center", fontSize: 18, letterSpacing: "0.2em" }} />
-                </div>
-                <div style={{ padding: "1.2rem 1.8rem", borderTop: "2px solid #111" }}>
-                  <button onClick={verifyOTP} disabled={loading || otp.length < 6} style={{ width: "100%", background: otp.length < 6 ? "#666" : "#111", color: "#fff", border: `3px solid ${otp.length < 6 ? "#666" : "#111"}`, padding: "14px", fontSize: 11, fontWeight: 700, letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: 8 }}>{loading ? "Verifying..." : `Verify & Pay ₹${total}`}</button>
-                  <button onClick={() => setStep('shipping')} style={{ width: "100%", background: "transparent", color: "#111", border: "2px solid rgba(0,0,0,0.2)", padding: "10px", fontSize: 10, fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase" }}>← Edit Phone Number</button>
                 </div>
               </div>
             )}
@@ -2105,42 +2082,50 @@
       }, []);
 
       useEffect(() => {
-        if (authed && window.fbDb) {
-          if (tab === "orders") {
-            const fetchOrders = async () => {
-              try {
-                const q = window.fbQuery(window.fbCollection(window.fbDb, "orders"), window.fbOrderBy("timestamp", "desc"));
-                const snap = await window.fbGetDocs(q);
-                const now = new Date().getTime();
-                const sevenDays = 7 * 24 * 60 * 60 * 1000;
-                const validOrders = [];
-                for (const d of snap.docs) {
-                  const data = d.data();
-                  let shouldDelete = false;
-                  if (data.status === "Delivered" && data.deliveredAt) {
-                    const deliveredTime = data.deliveredAt.seconds ? data.deliveredAt.seconds * 1000 : (data.deliveredAt.getTime ? data.deliveredAt.getTime() : 0);
-                    if (deliveredTime > 0 && (now - deliveredTime) > sevenDays) shouldDelete = true;
-                  }
-                  if (shouldDelete) { try { await window.fbDeleteDoc(window.fbDoc(window.fbDb, "orders", d.id)); } catch (e) { console.error("Auto-delete failed", e); } }
-                  else validOrders.push({ id: d.id, ...data });
+        if (!authed || !window.fbDb) return;
+        if (tab === "orders") {
+          let active = true;
+          const q = window.fbQuery(window.fbCollection(window.fbDb, "orders"), window.fbOrderBy("timestamp", "desc"));
+          const unsubscribe = window.fbOnSnapshot(q, async snap => {
+            const now = Date.now();
+            const sevenDays = 7 * 24 * 60 * 60 * 1000;
+            const validOrders = [];
+            for (const d of snap.docs) {
+              const data = d.data();
+              const deliveredTime = data.deliveredAt?.seconds
+                ? data.deliveredAt.seconds * 1000
+                : (data.deliveredAt?.getTime ? data.deliveredAt.getTime() : 0);
+              if (data.status === "Delivered" && deliveredTime > 0 && now - deliveredTime > sevenDays) {
+                try {
+                  await window.fbDeleteDoc(window.fbDoc(window.fbDb, "orders", d.id));
+                } catch (error) {
+                  console.error("Auto-delete failed", error);
+                  notify("Could not remove an expired delivered order: " + error.message, "error");
                 }
-                setOrders(validOrders);
-              } catch (e) { console.error(e); }
-            };
-            fetchOrders();
-          }
-          if (tab === "messages") {
-            window.fbGetDocs(window.fbQuery(window.fbCollection(window.fbDb, "messages"), window.fbOrderBy("timestamp", "desc")))
-              .then(snap => { const m = []; snap.forEach(d => m.push({ id: d.id, ...d.data() })); setMessages(m); })
-              .catch(e => console.error(e));
-          }
-          if (tab === "promos") {
-            window.fbGetDocs(window.fbQuery(window.fbCollection(window.fbDb, "promos"), window.fbOrderBy("code")))
-              .then(snap => { const p = []; snap.forEach(d => p.push({ id: d.id, ...d.data() })); setPromos(p); })
-              .catch(e => console.error(e));
-          }
+              } else {
+                validOrders.push({ id: d.id, ...data });
+              }
+            }
+            if (active) setOrders(validOrders);
+          }, error => {
+            console.error("Order listener failed:", error);
+            notify(error.code === "permission-denied"
+              ? "Firebase denied access to orders. Check Firestore security rules for this admin."
+              : "Could not load orders: " + error.message, "error");
+          });
+          return () => { active = false; unsubscribe(); };
         }
-      }, [authed, tab]);
+        if (tab === "messages") {
+          window.fbGetDocs(window.fbQuery(window.fbCollection(window.fbDb, "messages"), window.fbOrderBy("timestamp", "desc")))
+            .then(snap => { const m = []; snap.forEach(d => m.push({ id: d.id, ...d.data() })); setMessages(m); })
+            .catch(e => { console.error("Message load failed:", e); notify("Could not load messages: " + e.message, "error"); });
+        }
+        if (tab === "promos") {
+          window.fbGetDocs(window.fbQuery(window.fbCollection(window.fbDb, "promos"), window.fbOrderBy("code")))
+            .then(snap => { const p = []; snap.forEach(d => p.push({ id: d.id, ...d.data() })); setPromos(p); })
+            .catch(e => { console.error("Promo load failed:", e); notify("Could not load promo codes: " + e.message, "error"); });
+        }
+      }, [authed, tab, notify]);
 
       const login = async () => {
         try {
@@ -2457,7 +2442,7 @@
                                 notify("Status updated, but email failed.", "error");
                               }
                             }
-                          } catch (err) { notify("Failed to update status.", "error"); }
+                          } catch (err) { notify("Failed to update status: " + err.message, "error"); }
                         }}>
                           <option value="Processing">Processing</option>
                           <option value="Preorder — Awaiting Stock">Preorder — Awaiting Stock</option>
