@@ -1274,7 +1274,6 @@
       );
     }
 
-    /*
     function InterestModal({ onClose, product, notify }) {
       const [email, setEmail] = useState("");
       const [loading, setLoading] = useState(false);
@@ -1316,7 +1315,6 @@
         </div>
       );
     }
-    */
 
     function TermsModal({ onClose }) {
       return (
@@ -1582,6 +1580,7 @@
                         </div>
                       ))}
                     </div>
+                    <p style={{ fontSize: 10, marginTop: 10, color: "rgba(0,0,0,0.55)" }}>Payment: {o.paymentMethod === "cod" ? "Cash on Delivery" : "Razorpay"}{o.paymentStatus ? ` — ${o.paymentStatus}` : ""}</p>
                   </div>
                 );
               })}
@@ -1595,6 +1594,7 @@
       const ENABLE_OTP_VERIFICATION = true;
       const [loading, setLoading] = useState(false);
       const [step, setStep] = useState('cart');
+      const [paymentMethod, setPaymentMethod] = useState("razorpay");
       const [shipping, setShipping] = useState({ name: "", phone: "", address: "", city: "", state: "", pincode: "" });
       const [selectedIds, setSelectedIds] = useState(cart.map(i => i.cartItemId));
       const [otp, setOtp] = useState("");
@@ -1698,6 +1698,52 @@
       const processPayment = async () => {
         setLoading(true);
         try {
+          const saveOrder = async (paymentDetails) => {
+            if (!window.fbDb) throw new Error("Firebase DB not available.");
+            const hasPreorderItems = selectedCartItems.some(i => i.isPreorderItem);
+            const orderRef = window.fbDoc(window.fbCollection(window.fbDb, "orders"));
+            const orderId = paymentDetails.orderId || `COD-${orderRef.id}`;
+            await window.fbSetDoc(orderRef, {
+              items: selectedCartItems, total, subtotal, discount, appliedPromo: appliedPromo ? appliedPromo.code : null,
+              paymentId: paymentDetails.paymentId || null,
+              orderId,
+              paymentMethod: paymentDetails.method,
+              paymentStatus: paymentDetails.method === "cod" ? "Pending" : "Paid",
+              userId: user.uid, userEmail: user.email,
+              userName: shipping.name, shipping, timestamp: new Date(),
+              status: hasPreorderItems ? "Preorder — Awaiting Stock" : "Processing",
+              orderType: hasPreorderItems ? "preorder" : "standard"
+            });
+            for (const item of selectedCartItems) {
+              if (item.id && !item.isPreorderItem) {
+                try {
+                  await window.fbUpdateDoc(window.fbDoc(window.fbDb, "products", item.id), { [`sizeStock.${item.selectedSize}`]: window.fbIncrement(-1) });
+                  if (setProducts) setProducts(prev => prev.map(p => {
+                    if (p.id === item.id && p.sizeStock && p.sizeStock[item.selectedSize] > 0) return { ...p, sizeStock: { ...p.sizeStock, [item.selectedSize]: p.sizeStock[item.selectedSize] - 1 } };
+                    return p;
+                  }));
+                } catch (e) { console.error(`Stock decrement failed for ${item.id}`); }
+              }
+            }
+            if (window.emailjs) {
+              try {
+                await window.emailjs.send("service_wm633dr", "template_xtcij6q", {
+                  name: shipping.name, email: user.email,
+                  order_id: orderId, total,
+                  items: selectedCartItems.map(i => `${i.name} (Size: ${i.selectedSize})`).join('\n')
+                });
+              } catch (emailErr) { console.warn("Receipt email failed.", emailErr); }
+            }
+          };
+
+          if (paymentMethod === "cod") {
+            await saveOrder({ method: "cod" });
+            notify("Cash on delivery order placed.", "success");
+            setCart(prev => prev.filter(item => !selectedIds.includes(item.cartItemId)));
+            onClose();
+            return;
+          }
+
           const response = await fetch('/api/createOrder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: total }) });
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || "Failed to create order");
@@ -1706,35 +1752,7 @@
             name: "Splotch", description: "Apparel Order", image: LOGO_SRC, order_id: data.orderId,
             handler: async function (rzpRes) {
               try {
-                if (!window.fbDb) throw new Error("Firebase DB not available.");
-                const hasPreorderItems = selectedCartItems.some(i => i.isPreorderItem);
-                await window.fbAddDoc(window.fbCollection(window.fbDb, "orders"), {
-                  items: selectedCartItems, total, subtotal, discount, appliedPromo: appliedPromo ? appliedPromo.code : null, paymentId: rzpRes.razorpay_payment_id,
-                  orderId: rzpRes.razorpay_order_id, userId: user.uid, userEmail: user.email,
-                  userName: shipping.name, shipping, timestamp: new Date(),
-                  status: hasPreorderItems ? "Preorder — Awaiting Stock" : "Processing",
-                  orderType: hasPreorderItems ? "preorder" : "standard"
-                });
-                for (const item of selectedCartItems) {
-                  if (item.id && !item.isPreorderItem) {
-                    try {
-                      await window.fbUpdateDoc(window.fbDoc(window.fbDb, "products", item.id), { [`sizeStock.${item.selectedSize}`]: window.fbIncrement(-1) });
-                      if (setProducts) setProducts(prev => prev.map(p => {
-                        if (p.id === item.id && p.sizeStock && p.sizeStock[item.selectedSize] > 0) return { ...p, sizeStock: { ...p.sizeStock, [item.selectedSize]: p.sizeStock[item.selectedSize] - 1 } };
-                        return p;
-                      }));
-                    } catch (e) { console.error(`Stock decrement failed for ${item.id}`); }
-                  }
-                }
-                if (window.emailjs) {
-                  try {
-                    await window.emailjs.send("service_wm633dr", "template_xtcij6q", {
-                      name: shipping.name, email: user.email,
-                      order_id: rzpRes.razorpay_order_id || data.orderId, total,
-                      items: selectedCartItems.map(i => `${i.name} (Size: ${i.selectedSize})`).join('\n')
-                    });
-                  } catch (emailErr) { console.warn("Receipt email failed.", emailErr); }
-                }
+                await saveOrder({ method: "razorpay", paymentId: rzpRes.razorpay_payment_id, orderId: rzpRes.razorpay_order_id || data.orderId });
                 notify("Payment successful! Order placed.", "success");
                 setCart(prev => prev.filter(item => !selectedIds.includes(item.cartItemId)));
                 onClose();
@@ -1845,9 +1863,16 @@
                   </div>
                   <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.22em", textTransform: "uppercase", color: "rgba(0,0,0,0.5)", display: "block", marginBottom: 6 }}>Pincode *</label>
                   <input type="text" placeholder="6-digit Pincode" value={shipping.pincode} onChange={e => setShipping(s => ({ ...s, pincode: e.target.value }))} style={{ ...iSt, marginBottom: "1.5rem" }} />
+                  <label htmlFor="payment-method" style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.22em", textTransform: "uppercase", color: "rgba(0,0,0,0.5)", display: "block", marginBottom: 6 }}>Payment Method *</label>
+                  <select id="payment-method" value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)} style={{ ...iSt, marginBottom: "1.5rem" }}>
+                    <option value="razorpay">Pay Online (UPI, cards, net banking)</option>
+                    <option value="cod">Cash on Delivery</option>
+                  </select>
                 </div>
                 <div style={{ padding: "1.2rem 1.8rem", borderTop: "2px solid #111" }}>
-                  <button onClick={requestOTP} disabled={loading} style={{ width: "100%", background: "#111", color: "#fff", border: "3px solid #111", padding: "14px", fontSize: 11, fontWeight: 700, letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: 8 }}>{loading ? "Processing..." : (ENABLE_OTP_VERIFICATION ? `Send OTP & Pay ₹${total}` : `Pay ₹${total} Now`)}</button>
+                  <button onClick={requestOTP} disabled={loading} style={{ width: "100%", background: "#111", color: "#fff", border: "3px solid #111", padding: "14px", fontSize: 11, fontWeight: 700, letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: 8 }}>
+                    {loading ? "Processing..." : paymentMethod === "cod" ? (ENABLE_OTP_VERIFICATION ? "Send OTP & Place COD Order" : "Place COD Order") : (ENABLE_OTP_VERIFICATION ? `Send OTP & Pay ₹${total}` : `Pay ₹${total} Now`)}
+                  </button>
                   <button onClick={() => setStep('cart')} style={{ width: "100%", background: "transparent", color: "#111", border: "2px solid rgba(0,0,0,0.2)", padding: "10px", fontSize: 10, fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase" }}>← Back to Cart</button>
                 </div>
               </div>
@@ -1934,9 +1959,9 @@
               <button disabled={(!isPreorder && (isSoldOut || currentSizeSoldOut))} onClick={() => { onAdd({ ...product, selectedSize: selSize, isPreorderItem: isPreorder }); setAdded(true); setTimeout(() => setAdded(false), 2000); }} className={isPreorder ? 'preorder-cta' : ''} style={{ background: added ? "#444" : (isPreorder ? "#d4a017" : "#111"), color: "#fff", border: "3px solid " + (isPreorder ? "#d4a017" : "#111"), padding: "15px", fontSize: 11, fontWeight: 700, letterSpacing: "0.2em", textTransform: "uppercase", marginTop: "1.5rem", transition: "background .2s", opacity: (!isPreorder && (isSoldOut || currentSizeSoldOut)) ? 0.5 : 1 }}>
                 {(!isPreorder && (isSoldOut || currentSizeSoldOut)) ? "Sold Out" : (added ? "✓ Added to Cart" : (isPreorder ? (product.preorderLabel || "Pre-order") : "Add to Cart"))}
               </button>
-              {/* <button onClick={() => onInterest(product)} style={{ width: "100%", background: "transparent", color: "#111", border: "2px solid rgba(0,0,0,0.12)", padding: "15px", fontSize: 10, fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", marginTop: "0.8rem", transition: "all .2s", cursor: "pointer" }}>
+              <button onClick={() => onInterest(product)} style={{ width: "100%", background: "transparent", color: "#111", border: "2px solid rgba(0,0,0,0.12)", padding: "15px", fontSize: 10, fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", marginTop: "0.8rem", transition: "all .2s", cursor: "pointer" }}>
                 INTERESTED / NOTIFY ME
-              </button> */}
+              </button>
             </div>
           </div>
         </div>
@@ -1985,12 +2010,12 @@
             <button className={`prod-cta-btn${isPreorder ? ' preorder-cta' : ''}`} disabled={(!isPreorder && (isSoldOut || isSizeSoldOut(selSize)))} onClick={doAdd} style={{ marginTop: "auto", display: "block", width: "100%", background: added ? "#111" : (isPreorder ? "#d4a017" : "#fff"), color: added ? "#fff" : (isPreorder ? "#fff" : "#111"), border: "2px solid " + (isPreorder ? "#d4a017" : "#111"), padding: "10px", fontSize: 10, fontWeight: 700, letterSpacing: "0.18em", textTransform: "uppercase", opacity: (!isPreorder && (isSoldOut || isSizeSoldOut(selSize))) ? 0.5 : 1 }}>
               {added ? "✓ Added" : (isPreorder ? (product.preorderLabel || "Pre-order") : (isSoldOut || isSizeSoldOut(selSize)) ? "Sold Out" : "Add to Cart")}
             </button>
-            {/* <button 
+            <button
               onClick={(e) => { e.stopPropagation(); onInterest(product); }} 
               style={{ width: "100%", background: "transparent", color: "#111", border: "1px solid rgba(0,0,0,0.15)", padding: "10px", fontSize: 9, fontWeight: 700, letterSpacing: "0.15em", textTransform: "uppercase", marginTop: "8px", transition: "all .2s", cursor: "pointer" }}
             >
               Interested
-            </button> */}
+            </button>
           </div>
         </div>
       );
@@ -2032,11 +2057,11 @@
     }
 
     function AdminPanel({ products, setProducts, portfolio, setPortfolio, onClose, notify }) {
-      const ADMIN_EMAIL = "splotchglobal@gmail.com";
+      const ADMIN_EMAILS = ["splotchglobal@gmail.com", "kuldipsha000@gmail.com"];
 
       const isAdmin = () => {
         const u = window.fbAuth?.currentUser;
-        return u && u.email === ADMIN_EMAIL;
+        return u && ADMIN_EMAILS.includes(u.email?.toLowerCase());
       };
 
       const [authed, setAuthed] = useState(false);
@@ -2062,7 +2087,7 @@
       useEffect(() => {
         if (!window.fbAuth) return;
         const unsubscribe = window.fbOnAuthStateChanged(window.fbAuth, (user) => {
-          if (user && user.email === ADMIN_EMAIL) {
+          if (user && ADMIN_EMAILS.includes(user.email?.toLowerCase())) {
             setAuthed(true);
           } else {
             setAuthed(false);
@@ -2114,7 +2139,7 @@
           if (!window.fbAuth) throw new Error("Firebase Auth not connected.");
           setPwErr("");
           const res = await window.fbSignInWithEmailAndPassword(window.fbAuth, email, pw);
-          if (res.user.email !== ADMIN_EMAIL) {
+          if (!ADMIN_EMAILS.includes(res.user.email?.toLowerCase())) {
             setPwErr("Not authorized as Admin.");
             await window.fbSignOut(window.fbAuth);
             setAuthed(false);
@@ -2393,6 +2418,7 @@
                         <div><strong>Customer:</strong> {o.userName}<br /><strong>Email:</strong> {o.userEmail}<br /><strong>Phone:</strong> {o.shipping?.phone}</div>
                         <div><strong>Address:</strong> {o.shipping?.address}<br />{o.shipping?.city}, {o.shipping?.state} — {o.shipping?.pincode}</div>
                       </div>
+                      <div style={{ marginTop: "10px", fontSize: "11px" }}><strong>Payment:</strong> {o.paymentMethod === "cod" ? "Cash on Delivery" : "Razorpay"}{o.paymentStatus && <> — {o.paymentStatus}</>}</div>
                       <div style={{ marginTop: "10px", padding: "10px", background: "#111", color: "#fff", fontSize: "11px" }}>
                         <strong>ITEMS:</strong> {o.items?.map(i => `${i.name} (${i.selectedSize})`).join(' | ')}
                       </div>
@@ -2785,25 +2811,24 @@
       const logoTimerRef = useRef(null);
       const secretKeyBufferRef = useRef("");
 
-      // const handleInterest = async (product) => {
-      //   if (user && user.email) {
-      //     try {
-      //       if (!window.fbDb || !window.fbAddDoc) throw new Error("Firebase not connected.");
-      //       await window.fbAddDoc(window.fbCollection(window.fbDb, "interested_users"), {
-      //         productId: product.id,
-      //         productName: product.name,
-      //         email: user.email,
-      //         timestamp: new Date(),
-      //       });
-      //       notify(`We'll notify ${user.email} when this is available!`, "success");
-      //     } catch(err) {
-      //       notify("Failed to save interest.", "error");
-      //     }
-      //   } else {
-      //     setInterestProduct(product);
-      //   }
-      // };
-      const handleInterest = async (product) => {};
+      const handleInterest = async (product) => {
+        if (user && user.email) {
+          try {
+            if (!window.fbDb || !window.fbAddDoc) throw new Error("Firebase not connected.");
+            await window.fbAddDoc(window.fbCollection(window.fbDb, "interested_users"), {
+              productId: product.id,
+              productName: product.name,
+              email: user.email,
+              timestamp: new Date(),
+            });
+            notify(`We'll notify ${user.email} when this is available!`, "success");
+          } catch (err) {
+            notify("Failed to save interest.", "error");
+          }
+        } else {
+          setInterestProduct(product);
+        }
+      };
 
       const dismissToast = useCallback((id) => {
         setToasts(prev => prev.filter(t => t.id !== id));
@@ -3001,7 +3026,7 @@
           {adminOpen && <AdminPanel products={products} setProducts={setProducts} portfolio={portfolio} setPortfolio={setPortfolio} onClose={() => setAdminOpen(false)} notify={notify} />}
           {authOpen && <AuthModal onClose={() => setAuthOpen(false)} onSuccess={() => setAuthOpen(false)} onSecretAdminOpen={() => { setAuthOpen(false); setAdminOpen(true); }} />}
           {ordersOpen && user && <UserOrdersModal user={user} onClose={() => setOrdersOpen(false)} />}
-          {/* {interestProduct && <InterestModal product={interestProduct} onClose={() => setInterestProduct(null)} notify={notify} />} */}
+          {interestProduct && <InterestModal product={interestProduct} onClose={() => setInterestProduct(null)} notify={notify} />}
 
           <div className="toast-stack">
             {toasts.map(t => (
