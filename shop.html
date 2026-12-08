@@ -1701,15 +1701,23 @@
           const saveOrder = async (paymentDetails) => {
             if (!window.fbDb) throw new Error("Firebase DB not available.");
             const hasPreorderItems = selectedCartItems.some(i => i.isPreorderItem);
+            const orderItems = selectedCartItems.map(item => ({
+              id: item.id ?? null,
+              name: item.name,
+              price: item.price ?? null,
+              selectedSize: item.selectedSize,
+              isPreorderItem: Boolean(item.isPreorderItem),
+              preorderEstimate: item.preorderEstimate ?? null
+            }));
             const orderRef = window.fbDoc(window.fbCollection(window.fbDb, "orders"));
             const orderId = paymentDetails.orderId || `COD-${orderRef.id}`;
             await window.fbSetDoc(orderRef, {
-              items: selectedCartItems, total, subtotal, discount, appliedPromo: appliedPromo ? appliedPromo.code : null,
+              items: orderItems, total, subtotal, discount, appliedPromo: appliedPromo?.code ?? null,
               paymentId: paymentDetails.paymentId || null,
               orderId,
               paymentMethod: paymentDetails.method,
               paymentStatus: paymentDetails.method === "cod" ? "Pending" : "Paid",
-              userId: user.uid, userEmail: user.email,
+              userId: user.uid, userEmail: user.email ?? null,
               userName: shipping.name, shipping, timestamp: new Date(),
               status: hasPreorderItems ? "Preorder — Awaiting Stock" : "Processing",
               orderType: hasPreorderItems ? "preorder" : "standard"
