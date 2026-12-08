@@ -2705,7 +2705,7 @@
         try {
           if (!window.fbAddDoc || !window.fbDb) throw new Error("Firebase is not connected.");
           await withTimeout(window.fbAddDoc(window.fbCollection(window.fbDb, "messages"), { name: sName, email: sEmail, message: sMessage, timestamp: new Date() }));
-          if (window.emailjs) { try { await window.emailjs.send("service_wm633dr", "template_igjj8ga", { name: sName, email: sEmail, message: sMessage }); } catch (emailErr) {} }
+          if (window.emailjs) { try { await window.emailjs.send("service_wm633dr", "template_igjj8ga", { to_email: "kuldipsha000@gmail.com", name: sName, email: sEmail, message: sMessage }); } catch (emailErr) {} }
           
           sessionStorage.setItem("lastSubmit_contact", Date.now().toString());
           
@@ -2740,7 +2740,7 @@
               </div>
               <div className="reveal reveal-d2">
                 <p style={{ fontSize: 18, lineHeight: 2, color: "rgba(255,255,255,0.45)", marginBottom: "2rem", paddingBottom: "2rem", borderBottom: "1px solid rgba(255,255,255,0.07)" }}>Feel free to contact us with any questions or concerns. You can use the form or email us directly. We also create custom hoodies and tees please hit us up for inquiries.</p>
-                {[{ l: "Email", v: "splotchglobal@gmail.com" }, { l: "Phone", v: "+91 9900605101" }, { l: "Hours", v: "Mon–Fri, 10am–6pm IST" }].map(item => (
+                {[{ l: "Email", v: "kuldipsha000@gmail.com" }, { l: "Phone", v: "+91 9900605101" }, { l: "Hours", v: "Mon–Fri, 10am–6pm IST" }].map(item => (
                   <div key={item.l} style={{ borderBottom: "1px solid rgba(255,255,255,0.07)", padding: "1.2rem 0", display: "flex", justifyContent: "space-between", gap: "1rem" }}>
                     <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.22em", textTransform: "uppercase", color: "rgba(255,255,255,0.22)", flexShrink: 0 }}>{item.l}</span>
                     <span style={{ fontSize: 12, fontWeight: 600, color: "rgba(255,255,255,0.55)", textAlign: "right" }}>{item.v}</span>
