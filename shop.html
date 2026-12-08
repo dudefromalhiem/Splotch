@@ -1743,7 +1743,13 @@
           }
 
           const response = await fetch('/api/createOrder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: total }) });
-          const data = await response.json();
+          const responseText = await response.text();
+          let data;
+          try {
+            data = JSON.parse(responseText);
+          } catch {
+            throw new Error(`Payment service returned an invalid response (HTTP ${response.status}).`);
+          }
           if (!response.ok) throw new Error(data.error || "Failed to create order");
           const options = {
             key: data.keyId, amount: total * 100, currency: "INR",
