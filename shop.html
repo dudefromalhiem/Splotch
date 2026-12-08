@@ -1754,7 +1754,7 @@
                 notify("Payment successful! Order placed.", "success");
                 setCart(prev => prev.filter(item => !selectedIds.includes(item.cartItemId)));
                 onClose();
-              } catch (dbErr) { notify("Paid but order save failed. Contact support.", "error"); }
+              } catch (dbErr) { notify("Payment succeeded, but order save failed: " + dbErr.message, "error"); }
             },
             prefill: { email: user.email, contact: "+91" + shippingDetails.phone, name: shippingDetails.name },
             theme: { color: "#111111" }
