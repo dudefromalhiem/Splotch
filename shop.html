@@ -1688,6 +1688,15 @@
       const processPayment = async (shippingDetails = shipping) => {
         setLoading(true);
         try {
+          const parseApiResponse = async (response) => {
+            const responseText = await response.text();
+            try {
+              return JSON.parse(responseText);
+            } catch {
+              throw new Error(`Payment service returned an invalid response (HTTP ${response.status}).`);
+            }
+          };
+
           const saveOrder = async (paymentDetails) => {
             if (!window.fbDb) throw new Error("Firebase DB not available.");
             const hasPreorderItems = selectedCartItems.some(i => i.isPreorderItem);
@@ -1742,30 +1751,69 @@
             return;
           }
 
-          const response = await fetch('/api/createOrder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: total }) });
-          const responseText = await response.text();
-          let data;
-          try {
-            data = JSON.parse(responseText);
-          } catch {
-            throw new Error(`Payment service returned an invalid response (HTTP ${response.status}).`);
-          }
+          const response = await fetch('/api/createOrder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ amount: Math.round(total * 100) })
+          });
+          const data = await parseApiResponse(response);
           if (!response.ok) throw new Error(data.error || "Failed to create order");
+          let paymentHandled = false;
           const options = {
-            key: data.keyId, amount: total * 100, currency: "INR",
-            name: "Splotch", description: "Apparel Order", image: LOGO_SRC, order_id: data.orderId,
+            key: data.key_id,
+            amount: data.amount,
+            currency: data.currency,
+            name: "Splotch", description: "Apparel Order", image: LOGO_SRC, order_id: data.order_id,
             handler: async function (rzpRes) {
+              paymentHandled = true;
+              let verification;
               try {
-                await saveOrder({ method: "razorpay", paymentId: rzpRes.razorpay_payment_id, orderId: rzpRes.razorpay_order_id || data.orderId });
+                const verifyResponse = await fetch('/api/verifyPayment', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    razorpay_order_id: rzpRes.razorpay_order_id,
+                    razorpay_payment_id: rzpRes.razorpay_payment_id,
+                    razorpay_signature: rzpRes.razorpay_signature
+                  })
+                });
+                verification = await parseApiResponse(verifyResponse);
+                if (!verifyResponse.ok || verification.verified !== true) {
+                  throw new Error(verification.error || "Payment signature verification failed.");
+                }
+              } catch (verifyErr) {
+                notify("Payment could not be verified. If you were charged, contact support. " + verifyErr.message, "error");
+                return;
+              }
+
+              try {
+                await saveOrder({
+                  method: "razorpay",
+                  paymentId: rzpRes.razorpay_payment_id,
+                  orderId: rzpRes.razorpay_order_id
+                });
                 notify("Payment successful! Order placed.", "success");
                 setCart(prev => prev.filter(item => !selectedIds.includes(item.cartItemId)));
                 onClose();
-              } catch (dbErr) { notify("Payment succeeded, but order save failed: " + dbErr.message, "error"); }
+              } catch (dbErr) {
+                notify("Payment verified, but order save failed. Contact support with payment ID " + rzpRes.razorpay_payment_id + ".", "error");
+                console.error("Verified payment could not be saved:", dbErr);
+              }
             },
             prefill: { email: user.email, contact: "+91" + shippingDetails.phone, name: shippingDetails.name },
-            theme: { color: "#111111" }
+            theme: { color: "#111111" },
+            modal: {
+              ondismiss: () => {
+                if (!paymentHandled) notify("Payment cancelled.", "info");
+              }
+            }
           };
-          new window.Razorpay(options).open();
+          const checkout = new window.Razorpay(options);
+          checkout.on('payment.failed', (failure) => {
+            paymentHandled = true;
+            notify("Payment failed: " + (failure?.error?.description || "Please try again."), "error");
+          });
+          checkout.open();
         } catch (err) { notify("Checkout error: " + err.message, "error"); }
         finally { setLoading(false); }
       };

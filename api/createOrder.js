@@ -5,35 +5,46 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { RAZORPAY_KEY_ID, RAZORPAY_SECRET } = process.env;
-  if (!RAZORPAY_KEY_ID || !RAZORPAY_SECRET) {
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET || process.env.RAZORPAY_SECRET;
+  if (!keyId || !keySecret) {
     console.error('Razorpay environment variables are not configured.');
     return res.status(500).json({ error: 'Payment gateway is not configured.' });
   }
 
   const amount = Number(req.body?.amount);
-  const amountInPaise = Math.round(amount * 100);
-  if (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(amountInPaise)) {
-    return res.status(400).json({ error: 'A valid positive order amount is required.' });
+  if (!Number.isSafeInteger(amount) || amount < 100) {
+    return res.status(400).json({ error: 'Order amount must be at least 100 paise.' });
   }
 
   try {
     const rzp = new Razorpay({
-      key_id: RAZORPAY_KEY_ID,
-      key_secret: RAZORPAY_SECRET
+      key_id: keyId,
+      key_secret: keySecret
     });
     const order = await rzp.orders.create({
-      amount: amountInPaise,
+      amount,
       currency: "INR",
       receipt: `receipt_${Date.now()}`
     });
 
     return res.status(200).json({
-      orderId: order.id, 
-      keyId: RAZORPAY_KEY_ID
+      order_id: order.id,
+      amount: order.amount,
+      currency: order.currency,
+      key_id: keyId
     });
   } catch (error) {
-    console.error('Razorpay order creation failed:', error);
-    return res.status(502).json({ error: 'Payment gateway could not create an order.' });
+    const statusCode = Number(error?.statusCode) === 401 ? 401 : 500;
+    console.error('Razorpay order creation failed:', {
+      statusCode: error?.statusCode ?? null,
+      code: error?.error?.code ?? null,
+      description: error?.error?.description ?? null
+    });
+    return res.status(statusCode).json({
+      error: statusCode === 401
+        ? 'Razorpay authentication failed. Check the configured API key pair.'
+        : 'Payment gateway could not create an order.'
+    });
   }
 };
