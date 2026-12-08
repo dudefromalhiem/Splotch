@@ -2062,6 +2062,7 @@
       const [promoForm, setPromoForm] = useState(blankPromo);
       const [promoEditId, setPromoEditId] = useState(null);
       const [saving, setSaving] = useState(false);
+      const [updatingPaymentId, setUpdatingPaymentId] = useState(null);
       const [orderFilter, setOrderFilter] = useState("All");
       const blankProduct = { name: "", cost: "", price: "₹1", compareAtPrice: "₹1,100", tag: "", description: "", category: "T-Shirts", frontImage: null, backImage: null, hasBack: false, sizes: "S, M, L, XL", sizeStock: { S: 10, M: 10, L: 10, XL: 10 }, preorderEnabled: false, preorderLabel: "Pre-order", preorderEstimate: "" };
       const blankPort = { label: "", cat: "", images: [], order: portfolio.length };
@@ -2138,6 +2139,29 @@
             setAuthed(false);
           }
         } catch (err) { setPwErr(err.message.replace("Firebase: ", "")); }
+      };
+
+      const markCodAsPaid = async (order) => {
+        if (!isAdmin()) { notify("Unauthorized.", "error"); return; }
+        if (order.paymentMethod !== "cod" || order.paymentStatus === "Paid") return;
+        if (!window.confirm(`Confirm cash was collected for order ${order.orderId || order.id}?`)) return;
+
+        setUpdatingPaymentId(order.id);
+        const paymentCollectedAt = new Date();
+        try {
+          await window.fbUpdateDoc(window.fbDoc(window.fbDb, "orders", order.id), {
+            paymentStatus: "Paid",
+            paymentCollectedAt
+          });
+          setOrders(prev => prev.map(item => item.id === order.id
+            ? { ...item, paymentStatus: "Paid", paymentCollectedAt }
+            : item));
+          notify("COD payment marked as paid.", "success");
+        } catch (error) {
+          notify("Failed to mark COD payment as paid: " + error.message, "error");
+        } finally {
+          setUpdatingPaymentId(null);
+        }
       };
 
       const handleSizesChange = (v) => {
@@ -2412,6 +2436,16 @@
                         <div><strong>Address:</strong> {o.shipping?.address}<br />{o.shipping?.city}, {o.shipping?.state} — {o.shipping?.pincode}</div>
                       </div>
                       <div style={{ marginTop: "10px", fontSize: "11px" }}><strong>Payment:</strong> {o.paymentMethod === "cod" ? "Cash on Delivery" : "Razorpay"}{o.paymentStatus && <> — {o.paymentStatus}</>}</div>
+                      {o.paymentMethod === "cod" && o.paymentStatus !== "Paid" && (
+                        <button
+                          type="button"
+                          onClick={() => markCodAsPaid(o)}
+                          disabled={updatingPaymentId === o.id}
+                          style={{ marginTop: "10px", padding: "8px 12px", background: updatingPaymentId === o.id ? "#666" : "#166534", color: "#fff", border: "none", fontSize: "10px", fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase" }}
+                        >
+                          {updatingPaymentId === o.id ? "Updating..." : "Confirm COD Received"}
+                        </button>
+                      )}
                       <div style={{ marginTop: "10px", padding: "10px", background: "#111", color: "#fff", fontSize: "11px" }}>
                         <strong>ITEMS:</strong> {o.items?.map(i => `${i.name} (${i.selectedSize})`).join(' | ')}
                       </div>
